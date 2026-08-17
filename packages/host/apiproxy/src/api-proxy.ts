@@ -4,11 +4,11 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, stat } from 'node:fs/promises'
+import { mkdir, rmdir, stat, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
-import type { Agent, ModelSelection, ModelSelectionRef, AgentOptions, AgentStatus } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentHandle, ModelSelection, ModelSelectionRef, AgentOptions, AgentStatus } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-presets/types'
 import { AttachmentError } from '@deepseek-ai/dsh-attachment'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
@@ -1264,7 +1264,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   // composition, and the header is written once at creation. Reading the
   // header here would silently undo the switch on the next restart and
   // restore that history under the old tool set.
-  const agentFor = createApiRemoteAgentResolver(ctx, {
+  const { agentFor, disposeAgent } = createApiRemoteAgentResolver(ctx, {
     agentOptions,
     setup: async ({ meta, events }) =>
       (await composeAgent(resolveSessionPreset({ header: meta, events }))).setup,
@@ -1508,6 +1508,64 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     return { id: inspected.meta.id, header: inspected.meta, events: inspected.events }
   }
 
+  /** Agent handles this proxy created/resumed directly (the resolver tracks its own resumes). */
+  const agentHandles = new Map<SessionId, AgentHandle>()
+
+  /**
+   * Tear down a live agent for one session, trying the resolver's resumed
+   * handles first, then this proxy's own created/forked handles.
+   * @param sessionId - the live session to tear down.
+   * @returns whether a live agent was found and disposed.
+   */
+  async function disposeLiveAgent(sessionId: SessionId): Promise<boolean> {
+    const live = ctx.agents.get(sessionId)
+    if (live === undefined) return false
+    let disposed = false
+    try {
+      disposed = await disposeAgent(sessionId)
+    } catch (error: unknown) {
+      console.warn(`session remove: resolver dispose failed for "${sessionId}":`, error)
+    }
+    if (!disposed) {
+      const handle = agentHandles.get(sessionId)
+      if (handle !== undefined) {
+        agentHandles.delete(sessionId)
+        await handle.dispose()
+        disposed = true
+      }
+    }
+    return disposed
+  }
+
+  /**
+   * Remove one session's durable artifacts from the persistence backend.
+   * @param header - the session header naming its artifact.
+   * @returns whether any artifact was removed.
+   */
+  async function removePersistedSession(header: SessionHeader): Promise<boolean> {
+    const persistence = ctx.get('sessionPersistence')
+    if (persistence === undefined) return false
+    const location = persistence.locate(header)
+    if (location === undefined) return false
+    let removed = false
+    try {
+      await unlink(location.path)
+      removed = true
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return false
+      throw error
+    }
+    try {
+      await rmdir(dirname(location.path))
+    } catch (error: unknown) {
+      // An empty parent is best-effort cleanup; a missing or non-empty
+      // directory must not fail the deletion.
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code !== 'ENOENT' && code !== 'ENOTEMPTY' && code !== 'EPERM') throw error
+    }
+    return removed
+  }
+
   /** Resolve the Workspace inherited by a fork without making ordinary loose lineage grouped. */
   async function forkWorkspace(source: Pick<Session, 'id' | 'header'>): Promise<Workspace | undefined> {
     const workspaces = ctx.workspaceRegistry.list()
@@ -1654,11 +1712,13 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           // session's history was produced under that composition, and
           // rebuilding it differently would replay tool calls the model can no
           // longer make.
-          return (await ctx.agents.resume({
+          const storedHandle = await ctx.agents.resume({
             resumeSessionId: sessionId,
             agentOptions: agentOptions(),
             setup: (await composeAgent(storedPreset)).setup,
-          })).agent
+          })
+          agentHandles.set(sessionId, storedHandle)
+          return storedHandle.agent
         }
 
         try {
@@ -1667,7 +1727,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           throw new Error(`failed to ensure project directory "${cwd}": ${String(error)}`, { cause: error })
         }
         const composition = await composeAgent(presetId)
-        return (await ctx.agents.create({
+        const createdHandle = await ctx.agents.create({
           sessionId,
           agentOptions: agentOptions(),
           meta: {
@@ -1675,7 +1735,9 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             ...composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset },
           },
           setup: composition.setup,
-        })).agent
+        })
+        agentHandles.set(sessionId, createdHandle)
+        return createdHandle.agent
       })().catch((error: unknown) => {
         // Another Host entry path may have published the same identity while
         // this operation crossed an asynchronous persistence/filesystem step.
@@ -2420,7 +2482,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         // plane, composing nothing would leave the child with no tools at all.
         const forkComposition = await composeAgent(resolveSessionPreset(source))
         try {
-          await ctx.agents.create({
+          const forkHandle = await ctx.agents.create({
             sessionId: childId,
             seed: events.slice(0, cut),
             meta: {
@@ -2434,6 +2496,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             agentOptions: agentOptions(),
             setup: forkComposition.setup,
           })
+          agentHandles.set(childId, forkHandle)
         } catch (error: unknown) {
           return err(request, {
             code: 'internal',
@@ -2630,6 +2693,68 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         }
         agent.cancel({ kind: 'user' }, { keepInbox: true })
         return Promise.resolve(ok(request, { accepted: true as const }))
+      },
+
+      async delete(request) {
+        const { sessionId } = request.payload
+        let state: SessionReadState
+        try {
+          state = await readSessionState(sessionId)
+        } catch (error: unknown) {
+          if (error instanceof SessionNotFound) {
+            return err(request, {
+              code: 'session-not-found',
+              message: error.message,
+              details: { sessionId },
+            })
+          }
+          return err(request, {
+            code: 'internal',
+            message: `failed to resolve session "${sessionId}" for removal: ${String(error)}`,
+            details: {},
+          })
+        }
+        const liveAgent = ctx.agents.get(sessionId)
+        if (hasSubagentOwner(state, liveAgent)) {
+          return err(request, subagentOwnershipError(sessionId))
+        }
+        if (liveAgent !== undefined) {
+          try {
+            // Flush buffered events FIRST: the coordinator's write-behind
+            // could otherwise materialize the artifact after our unlink and
+            // resurrect a "deleted" session on the next listing.
+            const liveSession = ctx.sessions.get(sessionId)
+            if (liveSession !== undefined) await ctx.sessions.flush(liveSession)
+            await disposeLiveAgent(sessionId)
+          } catch (error: unknown) {
+            return err(request, {
+              code: 'internal',
+              message: `failed to stop session "${sessionId}" before removal: ${String(error)}`,
+              details: {},
+            })
+          }
+        }
+        try {
+          for (const workspace of ctx.workspaceRegistry.list()) {
+            if (!workspace.sessionIds.includes(sessionId)) continue
+            try {
+              await workspace.detachSession(sessionId)
+            } catch (error: unknown) {
+              console.warn(`session remove: detach from workspace "${workspace.id}" rejected:`, error)
+            }
+          }
+          const removed = await removePersistedSession(state.header)
+          if (liveAgent === undefined && removed) {
+            broadcast({ type: 'host/session-removed', sessionId })
+          }
+        } catch (error: unknown) {
+          return err(request, {
+            code: 'internal',
+            message: `failed to remove session "${sessionId}": ${String(error)}`,
+            details: {},
+          })
+        }
+        return ok(request, { removed: true as const })
       },
     },
 
@@ -3189,7 +3314,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         }
       },
 
-      async remove(request) {
+      async delete(request) {
         const { agentPreset } = request.payload
         const presets = ctx.get('agentPresets')
         if (presets === undefined) return err(request, noRoster(agentPreset))

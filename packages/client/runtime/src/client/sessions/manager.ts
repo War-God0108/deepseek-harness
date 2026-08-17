@@ -527,6 +527,28 @@ export class SessionManager {
   }
 
   /**
+   * Delete a session on the host: stops its live agent (if any), removes its
+   * persisted log, and drops it from every workspace account. Applies the list
+   * removal locally, moves the selection away when the removed session was
+   * current, and re-pulls the baseline so cold deletions disappear from the
+   * list too.
+   * @param sessionId - the session to remove.
+   * @throws when the host rejects the removal.
+   */
+  async deleteSession(sessionId: SessionId): Promise<void> {
+    const { result } = await this.api.sessions.delete({ sessionId })
+    if (!result.ok) throw new Error(result.error.message)
+    this.recordMutation({ kind: 'remove', sessionId })
+    if (this.selected === sessionId) {
+      const next = this.summaries[0]
+      if (next !== undefined) this.select(next.sessionId)
+      else this.clearSelection()
+    }
+    this.sessions.get(sessionId)?.handleRemoved()
+    await this.refreshList()
+  }
+
+  /**
    * Contract session.create; on success merge into summaries immediately (no
    * wait for the next refresh). A created session is blank by definition
    * (entity birth precedes the first message).

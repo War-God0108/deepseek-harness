@@ -48,7 +48,7 @@ describe('API Remote Agent resolver races', () => {
       events: [],
     }))
 
-    const result = await createApiRemoteAgentResolver(ctx, {})(sessionId)
+    const result = await createApiRemoteAgentResolver(ctx, {}).agentFor(sessionId)
 
     expect(result).toMatchObject({ error: { code: 'session-not-found', details: { sessionId } } })
     await ctx.fiber.dispose()
@@ -68,7 +68,7 @@ describe('API Remote Agent resolver races', () => {
       return { agent: stubAgent(ctx, published), dispose: () => Promise.resolve() }
     })
 
-    const result = await createApiRemoteAgentResolver(ctx, {})(sessionId)
+    const result = await createApiRemoteAgentResolver(ctx, {}).agentFor(sessionId)
 
     expect(result).toMatchObject({ agent: { id: sessionId } })
     expect(resume).toHaveBeenCalledWith({ resumeSessionId: sessionId })
@@ -85,7 +85,7 @@ describe('API Remote Agent resolver races', () => {
     })
     const resume = vi.spyOn(ctx.agents, 'resume')
 
-    const result = await createApiRemoteAgentResolver(ctx, {})(sessionId)
+    const result = await createApiRemoteAgentResolver(ctx, {}).agentFor(sessionId)
 
     expect(result).toMatchObject({ error: { code: 'agent-busy' } })
     expect(resume).not.toHaveBeenCalled()
@@ -104,7 +104,7 @@ describe('API Remote Agent resolver races', () => {
         throw new Error('session id already published')
       })
 
-      const result = await createApiRemoteAgentResolver(ctx, {})(sessionId)
+      const result = await createApiRemoteAgentResolver(ctx, {}).agentFor(sessionId)
 
       expect(result).toMatchObject({ error: { code: 'agent-busy' } })
       await ctx.fiber.dispose()
@@ -149,6 +149,43 @@ describe('API Remote Agent resolver races', () => {
     const resolution = provider.resolve(sessionId)
     await expect(resolution).rejects.toBeInstanceOf(TypertLookupFailure)
     await expect(resolution).rejects.toMatchObject({ failure: { code: 'agent-busy' } })
+    await ctx.fiber.dispose()
+  })
+})
+
+describe('resolver disposeAgent', () => {
+  it('disposes the exact handle a resume created and forgets it afterwards', async () => {
+    const ctx = await createContext()
+    const sessionId = sid('dispose-resumed')
+    const meta = header(sessionId)
+    let published: Session | undefined
+    provideSession(ctx, meta, () => {
+      published = ctx.sessions.create(sessionId, { meta: { cwd: '/proj' } })
+      return Promise.resolve({ meta, events: [] })
+    })
+    const dispose = vi.fn(() => Promise.resolve())
+    vi.spyOn(ctx.agents, 'resume').mockImplementation(async () => {
+      if (published === undefined) throw new Error('Session was not published')
+      return { agent: stubAgent(ctx, published), dispose }
+    })
+    const resolver = createApiRemoteAgentResolver(ctx, {})
+
+    const found = await resolver.agentFor(sessionId)
+    expect(found).toMatchObject({ agent: { id: sessionId } })
+    expect(await resolver.disposeAgent(sessionId)).toBe(true)
+    expect(dispose).toHaveBeenCalledTimes(1)
+    // A second dispose finds no tracked handle.
+    expect(await resolver.disposeAgent(sessionId)).toBe(false)
+    expect(dispose).toHaveBeenCalledTimes(1)
+    await ctx.fiber.dispose()
+  })
+
+  it('answers false for an identity it never resumed', async () => {
+    const ctx = await createContext()
+    const sessionId = sid('dispose-unknown')
+    const resolver = createApiRemoteAgentResolver(ctx, {})
+
+    expect(await resolver.disposeAgent(sessionId)).toBe(false)
     await ctx.fiber.dispose()
   })
 })

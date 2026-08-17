@@ -85,6 +85,15 @@ export interface ISessions {
     signal: AbortSignal,
   ): Promise<RpcResult<{ items: SessionSearchResultItem[]; hasMore: boolean }>>
   /**
+   * Delete a session on the host and drop it from the list: stops its live
+   * agent (if any), removes its persisted log and workspace accounts, moves
+   * the selection away when the removed session was current, and re-pulls the
+   * baseline so cold deletions disappear too.
+   * @param sessionId - the session to remove.
+   * @throws when the host rejects the removal.
+   */
+  delete(sessionId: SessionId): Promise<void>
+  /**
    * Fork a session from a completed-turn prefix of the source; on resolution
    * the child is in the list store and `open()` can target it.
    * @param opts - source session id, the optional event seq anchoring the

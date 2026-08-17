@@ -1208,3 +1208,58 @@ describe('background-job mirror', () => {
     expect(seen).toHaveBeenCalled()
   })
 })
+
+describe('deleteSession', () => {
+  it('drops the removed session locally and re-pulls the baseline', async () => {
+    const api = new FakeApiClient()
+    api.onList = () => Promise.resolve(ok({ items: [summary(S1), summary(S2)] as never[] }))
+    const manager = new SessionManager(api, fakeRemote())
+    await manager.refreshList()
+    expect(manager.getListSnapshot().items.map(item => item.sessionId)).toEqual([S1, S2])
+
+    await manager.deleteSession(S1)
+
+    expect(api.callsOf('session.delete')).toEqual([{ sessionId: S1 }])
+    // The host echoed no removal frame in this test, so the local mutation is
+    // what dropped the row; the baseline re-pull confirms the final state.
+    expect(api.callsOf('session.list')).toHaveLength(2)
+    expect(manager.getListSnapshot().items.map(item => item.sessionId)).toEqual([S2])
+  })
+
+  it('moves the selection to the first remaining session when the current one is removed', async () => {
+    const api = new FakeApiClient()
+    api.onList = () => Promise.resolve(ok({ items: [summary(S1), summary(S2)] as never[] }))
+    const manager = new SessionManager(api, fakeRemote())
+    await manager.refreshList()
+    manager.select(S1)
+    expect(manager.getListSnapshot().current).toBe(S1)
+
+    await manager.deleteSession(S1)
+
+    expect(manager.getListSnapshot().current).toBe(S2)
+  })
+
+  it('clears the selection when the last session is removed', async () => {
+    const api = new FakeApiClient()
+    api.onList = () => Promise.resolve(ok({ items: [summary(S1)] as never[] }))
+    const manager = new SessionManager(api, fakeRemote())
+    await manager.refreshList()
+    manager.select(S1)
+
+    await manager.deleteSession(S1)
+
+    expect(manager.getListSnapshot().current).toBeUndefined()
+  })
+
+  it('propagates a host rejection and leaves the list untouched', async () => {
+    const api = new FakeApiClient()
+    api.onList = () => Promise.resolve(ok({ items: [summary(S1)] as never[] }))
+    api.onRemove = () => Promise.resolve(err({ code: 'session-not-found', message: 'gone', details: {} }))
+    const manager = new SessionManager(api, fakeRemote())
+    await manager.refreshList()
+
+    await expect(manager.deleteSession(S1)).rejects.toThrow('gone')
+
+    expect(manager.getListSnapshot().items.map(item => item.sessionId)).toEqual([S1])
+  })
+})

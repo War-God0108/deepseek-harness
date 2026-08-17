@@ -1,7 +1,7 @@
 /** Host BFF policy for resolving Remote Agent and Session identities. */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent, AgentOptions, AgentSetup } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentHandle, AgentOptions, AgentSetup } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import { TypertLookupFailure } from '@deepseek-ai/dsh-typert-protocol'
@@ -17,6 +17,26 @@ export type ApiRemoteLookupError =
 export type ApiRemoteAgentResult =
   | { readonly agent: Agent }
   | { readonly error: ApiRemoteLookupError }
+
+/** The shared resolver plus the one teardown capability for agents it resumed. */
+export interface ApiRemoteAgentResolver {
+  /**
+   * Resolve a session identity to its live Agent, resuming cold sessions once
+   * per identity.
+   * @param sessionId - the session to resolve.
+   * @returns the live Agent or a caller-facing failure.
+   */
+  readonly agentFor: (sessionId: SessionId) => Promise<ApiRemoteAgentResult>
+  /**
+   * Tear down a live agent this resolver resumed: `dispose()` stops the loop,
+   * awaits its exit, unregisters the agent, removes its session from the store
+   * and unwinds its scoped world. Agents created by other paths (the API
+   * proxy's own create/fork) are not tracked here.
+   * @param sessionId - the resumed session to tear down.
+   * @returns whether a tracked handle was found and disposed.
+   */
+  readonly disposeAgent: (sessionId: SessionId) => Promise<boolean>
+}
 
 /** Resume configuration supplied by the owning Host composition. */
 export interface ApiRemoteAgentOptions {
@@ -116,13 +136,16 @@ export async function inspectApiRemoteSession(
  * subagent-owned identities retain the legacy `agent-busy` fence.
  * @param ctx - owning Host Context.
  * @param options - defaults and Agent-scope setup used only for cold resume.
- * @returns resolver shared by legacy API Proxy methods and Typert lookups.
+ * @returns the resolver shared by legacy API Proxy methods and Typert lookups,
+ *   plus the resume-handle teardown capability ({@link ApiRemoteAgentResolver}).
  */
 export function createApiRemoteAgentResolver(
   ctx: Context,
   options: ApiRemoteAgentOptions,
-): (sessionId: SessionId) => Promise<ApiRemoteAgentResult> {
+): ApiRemoteAgentResolver {
   const resumes = new Map<SessionId, Promise<Agent>>()
+  /** Live resume handles by session id: the only teardown capability for resumed agents. */
+  const handles = new Map<SessionId, AgentHandle>()
 
   const fencedLiveAgent = (sessionId: SessionId): ApiRemoteAgentResult | undefined => {
     const live = ctx.agents.get(sessionId)
@@ -164,6 +187,7 @@ export function createApiRemoteAgentResolver(
             ...options.agentOptions === undefined ? {} : { agentOptions: options.agentOptions() },
             ...setup === undefined ? {} : { setup },
           })
+          handles.set(sessionId, handle)
           return handle.agent
         } finally {
           resumes.delete(sessionId)
@@ -207,5 +231,13 @@ export function createApiRemoteAgentResolver(
     typeCtx.typert.contexts.configureHost('agent', async sessionId => (await resolveAgent(sessionId)).ctx)
   })
 
-  return agentFor
+  const disposeAgent = async (sessionId: SessionId): Promise<boolean> => {
+    const handle = handles.get(sessionId)
+    if (handle === undefined) return false
+    handles.delete(sessionId)
+    await handle.dispose()
+    return true
+  }
+
+  return { agentFor, disposeAgent }
 }

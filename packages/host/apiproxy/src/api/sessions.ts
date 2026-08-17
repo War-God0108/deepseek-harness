@@ -370,4 +370,11 @@ export interface SessionsApi {
    */
   cancel(request: RpcRequest<{ sessionId: SessionId }>): Promise<RpcResponse<{ accepted: true }>>
 
+  /**
+   * Permanently deletes a session: stops its live agent (if any), removes its
+   * persisted log and every workspace account, and drops it from the visible
+   * listing. A session-backed subagent rejects with `agent-busy`.
+   */
+  delete(request: RpcRequest<{ sessionId: SessionId }>): Promise<RpcResponse<{ removed: true }>>
+
 }

@@ -432,6 +432,16 @@ export class SessionRuntime implements ISessions {
   }
 
   /**
+   * Delete a session on the host and drop it from the list. See
+   * {@link SessionManager.deleteSession} for the exact lifecycle.
+   * @param sessionId - the session to remove.
+   * @throws when the host rejects the removal.
+   */
+  delete(sessionId: SessionId): Promise<void> {
+    return this.manager.deleteSession(sessionId)
+  }
+
+  /**
    * Search the Host's visible message-content index. Results stay
    * request-local; the list snapshot remains the metadata authority.
    * @param query - non-blank literal phrase.
