@@ -2,6 +2,8 @@
 
 Status: implemented
 
+English | [中文](2026-08-17-session-delete.zh.md)
+
 ## Problem
 
 Sessions could only be archived, never deleted. Archiving hides a session from every grouping surface but retains its log, its workspace accounting slot, and its search-index rows forever, so users had no way to permanently discard unwanted history — including transcripts containing secrets or large tool outputs. The web sidebar's session row menu ended at Archive, and no host RPC existed to tear a session down.
