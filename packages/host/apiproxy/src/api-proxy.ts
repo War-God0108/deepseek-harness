@@ -1130,6 +1130,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   const pendingQuestions = new Map<RpcId, PendingQuestion>()
   const pendingApprovals = new Map<RpcId, PendingApproval>()
   const muxQueues = new Set<FrameQueue<RpcRequest<MuxFrame>>>()
+  /** Live host-stream queues; cold session deletions push their removal frame here (live disposals ride session/disposed). */
+  const hostQueues = new Set<FrameQueue<RpcRequest<HostFrame>>>()
   const imageAdmissionChains = new WeakMap<Agent, Promise<void>>()
 
   /** Serialize image admission with model selection for one agent. */
@@ -2745,7 +2747,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           }
           const removed = await removePersistedSession(state.header)
           if (liveAgent === undefined && removed) {
-            broadcast({ type: 'host/session-removed', sessionId })
+            for (const queue of hostQueues) queue.push(frame({ type: 'host/session-removed', sessionId }))
           }
         } catch (error: unknown) {
           return err(request, {
@@ -3314,7 +3316,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         }
       },
 
-      async delete(request) {
+      async remove(request) {
         const { agentPreset } = request.payload
         const presets = ctx.get('agentPresets')
         if (presets === undefined) return err(request, noRoster(agentPreset))
@@ -3757,7 +3759,11 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             }),
           )),
         ]
-        return queue.iterate(signal, () => { for (const dispose of disposers) dispose() })
+        hostQueues.add(queue)
+        return queue.iterate(signal, () => {
+          hostQueues.delete(queue)
+          for (const dispose of disposers) dispose()
+        })
       },
     },
 

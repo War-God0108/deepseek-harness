@@ -2506,6 +2506,23 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
         }
         return ok(request, { accepted: true as const })
       },
+      delete: (request) => {
+        // Stop any fixture replay first (the live-disposal order), then drop
+        // the summary and its log so a later list no longer serves it.
+        const replay = replays.get(request.payload.sessionId)
+        if (replay !== undefined) {
+          clearTimeout(replay.timer)
+          replay.finish(true)
+        }
+        for (let index = sessions.length - 1; index >= 0; index--) {
+          const session = sessions[index]
+          if (session !== undefined && session.sessionId === request.payload.sessionId) {
+            sessions.splice(index, 1)
+          }
+        }
+        logs.delete(request.payload.sessionId)
+        return ok(request, { removed: true as const })
+      },
     },
     subagents: {
       list: request => ok(request, { entries: [], parentAvailable: true }),

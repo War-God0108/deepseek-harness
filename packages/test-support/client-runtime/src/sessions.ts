@@ -316,6 +316,16 @@ export class TestSessions implements ISessions {
   }
 
   /**
+   * Delete a session through the `ISessions` face. The fixture holds no host
+   * persistence, so this is the same lifecycle as {@link remove}: list row,
+   * scope fiber, and per-session store instances die together.
+   * @param sessionId - session id.
+   */
+  async delete(sessionId: SessionId): Promise<void> {
+    await this.remove(sessionId)
+  }
+
+  /**
    * Register a per-session standard-props provider (production `provide`
    * contract: hooks become `use<Name>` selector hooks on the render side,
    * props spread verbatim; duplicate names fail loud at materialization).

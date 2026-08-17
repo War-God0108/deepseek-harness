@@ -6,7 +6,7 @@
  * the idempotent ENOENT / non-empty-directory cases.
  */
 
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -148,9 +148,13 @@ describe('sessions.delete', () => {
     const { api, root } = await harness({
       headers: [coldHeader('session-cold')],
     })
-    const stream = api.events.host({}, new AbortController().signal)
-    void stream.next()
-    const artifact = join(root, 'session-cold', 'session.jsonl')
+    const stream = api.events.host(request({}), new AbortController().signal)[Symbol.asyncIterator]()
+    // Materialize the artifact the harness's default locate() would lazily
+    // create, so the pre-delete existence assertion observes real state.
+    const artifactDir = join(root, 'session-cold')
+    mkdirSync(artifactDir, { recursive: true })
+    const artifact = join(artifactDir, 'session.jsonl')
+    writeFileSync(artifact, '{}', 'utf8')
     expect(existsSync(artifact)).toBe(true)
 
     const response = await api.sessions.delete(request({ sessionId: 'session-cold' as SessionId }))
@@ -165,7 +169,7 @@ describe('sessions.delete', () => {
 
   it('removes a live session: disposes the agent handle before unlinking', async () => {
     const { ctx, api, disposed, root } = await harness()
-    const sessionId = expectOk(await api.sessions.create(request({ cwd: '/proj' }))).sessionId
+    const sessionId = expectOk(await api.sessions.create(request({ cwd: root }))).sessionId
     expect(ctx.agents.get(sessionId)).toBeDefined()
 
     const response = await api.sessions.delete(request({ sessionId }))
@@ -177,9 +181,9 @@ describe('sessions.delete', () => {
   })
 
   it('detaches the session from its workspace account', async () => {
-    const { ctx, api } = await harness()
-    const workspace = await ctx.workspaceRegistry.create('/proj', 'proj')
-    const sessionId = expectOk(await api.sessions.create(request({ cwd: '/proj' }))).sessionId
+    const { ctx, api, root } = await harness()
+    const workspace = await ctx.workspaceRegistry.create(root, 'proj')
+    const sessionId = expectOk(await api.sessions.create(request({ cwd: root }))).sessionId
     await workspace.attachSession(sessionId)
     expect(workspace.sessionIds).toContain(sessionId)
 
@@ -202,7 +206,7 @@ describe('sessions.delete', () => {
   it('fences subagent-owned identities with agent-busy', async () => {
     const { api } = await harness({
       headers: [coldHeader('session-child', {
-        origin: 'subagent', parentSession: 'session-parent', delegationDepth: 1,
+        origin: 'subagent', parentSession: 'session-parent' as SessionId, delegationDepth: 1,
       })],
     })
     const response = await api.sessions.delete(request({ sessionId: 'session-child' as SessionId }))
@@ -211,8 +215,8 @@ describe('sessions.delete', () => {
   })
 
   it('reports internal when the live-agent disposal rejects', async () => {
-    const { ctx, api } = await harness({ failingDispose: true })
-    const sessionId = expectOk(await api.sessions.create(request({ cwd: '/proj' }))).sessionId
+    const { ctx, api, root } = await harness({ failingDispose: true })
+    const sessionId = expectOk(await api.sessions.create(request({ cwd: root }))).sessionId
     expect(ctx.agents.get(sessionId)).toBeDefined()
 
     const response = await api.sessions.delete(request({ sessionId }))

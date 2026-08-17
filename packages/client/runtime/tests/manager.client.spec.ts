@@ -1212,16 +1212,21 @@ describe('background-job mirror', () => {
 describe('deleteSession', () => {
   it('drops the removed session locally and re-pulls the baseline', async () => {
     const api = new FakeApiClient()
-    api.onList = () => Promise.resolve(ok({ items: [summary(S1), summary(S2)] as never[] }))
+    // The list stub mirrors the host: it serves the live set each pull, so the
+    // re-pull after deletion observes the session already gone host-side.
+    const items = [summary(S1), summary(S2)]
+    api.onList = () => Promise.resolve(ok({ items: [...items] as never[] }))
     const manager = new SessionManager(api, fakeRemote())
     await manager.refreshList()
     expect(manager.getListSnapshot().items.map(item => item.sessionId)).toEqual([S1, S2])
 
+    items.splice(0, 1)
     await manager.deleteSession(S1)
 
     expect(api.callsOf('session.delete')).toEqual([{ sessionId: S1 }])
     // The host echoed no removal frame in this test, so the local mutation is
-    // what dropped the row; the baseline re-pull confirms the final state.
+    // what dropped the row immediately; the baseline re-pull confirms the
+    // final state.
     expect(api.callsOf('session.list')).toHaveLength(2)
     expect(manager.getListSnapshot().items.map(item => item.sessionId)).toEqual([S2])
   })
@@ -1254,7 +1259,7 @@ describe('deleteSession', () => {
   it('propagates a host rejection and leaves the list untouched', async () => {
     const api = new FakeApiClient()
     api.onList = () => Promise.resolve(ok({ items: [summary(S1)] as never[] }))
-    api.onRemove = () => Promise.resolve(err({ code: 'session-not-found', message: 'gone', details: {} }))
+    api.onDelete = () => Promise.resolve(err({ code: 'session-not-found', message: 'gone', details: { sessionId: S1 } }))
     const manager = new SessionManager(api, fakeRemote())
     await manager.refreshList()
 

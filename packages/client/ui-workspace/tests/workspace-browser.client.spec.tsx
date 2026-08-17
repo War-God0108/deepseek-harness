@@ -1131,6 +1131,7 @@ describe('WorkspaceBrowser', () => {
       useWorkspaces: hook(workspaceState([workspace('alpha', ['alpha-s'], 'Alpha')])),
       deleteSession,
     })
+    fireEvent.click(screen.getByText('Alpha'))
     fireEvent.click(screen.getByRole('button', { name: '会话“Alpha S”的操作' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '删除会话' }))
     const dialog = screen.getByRole('dialog', { name: '删除会话' })
@@ -1164,6 +1165,7 @@ describe('WorkspaceBrowser', () => {
       useWorkspaces: hook(workspaceState([workspace('alpha', ['alpha-s'], 'Alpha')])),
       deleteSession,
     })
+    fireEvent.click(screen.getByText('Alpha'))
     fireEvent.click(screen.getByRole('button', { name: '会话“Alpha S”的操作' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '删除会话' }))
     fireEvent.click(screen.getByRole('button', { name: '删除会话' }))
